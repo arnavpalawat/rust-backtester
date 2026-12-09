@@ -1,0 +1,35 @@
+use std::collections::HashMap;
+
+use crate::data::Bar;
+
+pub struct EvalContext<'a> {
+    pub bar: &'a Bar,
+    pub history: &'a [Bar],
+    pub bar_index: usize,
+    pub params: &'a HashMap<String, f64>,
+    pub indicator_values: &'a HashMap<String, f64>,
+    pub state: &'a HashMap<String, f64>,
+    pub equity: f64,
+}
+
+impl<'a> EvalContext<'a> {
+    pub fn get_field(&self, field: &str) -> Option<f64> {
+        match field {
+            "open" => Some(self.bar.open),
+            "high" => Some(self.bar.high),
+            "low" => Some(self.bar.low),
+            "close" => Some(self.bar.close),
+            "volume" => Some(self.bar.volume),
+            "equity" => Some(self.equity),
+            _ => None,
+        }
+    }
+
+    pub fn prev_bar(&self, offset: usize) -> Option<&Bar> {
+        if offset == 0 || self.bar_index < offset {
+            return None;
+        }
+        let idx = self.bar_index - offset;
+        self.history.get(idx)
+    }
+}
