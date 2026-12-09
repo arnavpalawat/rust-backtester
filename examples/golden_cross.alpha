@@ -1,0 +1,173 @@
+{
+  "alpha_version": "1.0",
+  "metadata": {
+    "name": "GoldenCross",
+    "author": "example",
+    "description": "SMA crossover with volume filter and ATR-based sizing",
+    "created_at": "2026-12-09T23:42:56.886592+00:00",
+    "universe": [
+      "AAPL",
+      "MSFT",
+      "GOOG"
+    ]
+  },
+  "params": {
+    "fast_period": {
+      "type": "int",
+      "default": 10,
+      "min": 5,
+      "max": 200
+    },
+    "slow_period": {
+      "type": "int",
+      "default": 30,
+      "min": 10,
+      "max": 500
+    },
+    "risk_pct": {
+      "type": "float",
+      "default": 0.02
+    }
+  },
+  "state_vars": {
+    "bars_since_entry": {
+      "type": "int",
+      "initial": 0
+    }
+  },
+  "indicators": {
+    "fast_sma": {
+      "func": "SMA",
+      "args": [
+        {
+          "type": "DataField",
+          "field": "close"
+        },
+        {
+          "type": "Param",
+          "name": "fast_period"
+        }
+      ]
+    },
+    "slow_sma": {
+      "func": "SMA",
+      "args": [
+        {
+          "type": "DataField",
+          "field": "close"
+        },
+        {
+          "type": "Param",
+          "name": "slow_period"
+        }
+      ]
+    },
+    "atr_14": {
+      "func": "ATR",
+      "args": [
+        {
+          "type": "Literal",
+          "value": 14.0
+        }
+      ]
+    }
+  },
+  "signals": {
+    "entry_long": {
+      "priority": 1,
+      "condition": {
+        "type": "BoolOp",
+        "op": "And",
+        "values": [
+          {
+            "type": "Cross",
+            "direction": "Above",
+            "left": {
+              "type": "IndicatorRef",
+              "name": "fast_sma"
+            },
+            "right": {
+              "type": "IndicatorRef",
+              "name": "slow_sma"
+            }
+          },
+          {
+            "type": "Compare",
+            "op": "Gt",
+            "left": {
+              "type": "DataField",
+              "field": "volume"
+            },
+            "right": {
+              "type": "Literal",
+              "value": 500000.0
+            }
+          }
+        ]
+      },
+      "action": "Long",
+      "state_updates": {
+        "bars_since_entry": {
+          "type": "Literal",
+          "value": 0.0
+        }
+      }
+    },
+    "exit_long": {
+      "priority": 2,
+      "condition": {
+        "type": "BoolOp",
+        "op": "Or",
+        "values": [
+          {
+            "type": "Cross",
+            "direction": "Below",
+            "left": {
+              "type": "IndicatorRef",
+              "name": "fast_sma"
+            },
+            "right": {
+              "type": "IndicatorRef",
+              "name": "slow_sma"
+            }
+          },
+          {
+            "type": "Compare",
+            "op": "Gt",
+            "left": {
+              "type": "StateVar",
+              "name": "bars_since_entry"
+            },
+            "right": {
+              "type": "Literal",
+              "value": 50.0
+            }
+          }
+        ]
+      },
+      "action": "Flat",
+      "state_updates": {}
+    }
+  },
+  "state_transitions": {
+    "bars_since_entry": {
+      "type": "BinOp",
+      "op": "Add",
+      "left": {
+        "type": "StateVar",
+        "name": "bars_since_entry"
+      },
+      "right": {
+        "type": "Literal",
+        "value": 1.0
+      }
+    }
+  },
+  "position_sizing": {
+    "method": "ExprBased",
+    "size_expr": {
+      "type": "IndicatorRef",
+      "name": "atr_14"
+    }
+  }
+}
