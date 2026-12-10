@@ -8,6 +8,7 @@ pub struct EvalContext<'a> {
     pub bar_index: usize,
     pub params: &'a HashMap<String, f64>,
     pub indicator_values: &'a HashMap<String, f64>,
+    pub prev_indicator_values: &'a HashMap<String, f64>,
     pub state: &'a HashMap<String, f64>,
     pub equity: f64,
 }

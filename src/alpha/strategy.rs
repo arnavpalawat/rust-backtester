@@ -125,6 +125,7 @@ impl StrategyCallback for AlphaStrategy {
                         bar_index: ctx.bar_index,
                         params: &self.params,
                         indicator_values: &all_indicator_values,
+                        prev_indicator_values: &self.prev_indicator_values,
                         state: &self.state,
                         equity: ctx.equity,
                     };
@@ -145,6 +146,7 @@ impl StrategyCallback for AlphaStrategy {
             bar_index: ctx.bar_index,
             params: &self.params,
             indicator_values: &all_indicator_values,
+            prev_indicator_values: &self.prev_indicator_values,
             state: &state_snapshot,
             equity: ctx.equity,
         };
@@ -256,6 +258,7 @@ impl StrategyCallback for AlphaStrategy {
             bar_index: ctx.bar_index,
             params: &self.params,
             indicator_values: &all_indicator_values,
+            prev_indicator_values: &self.prev_indicator_values,
             state: &state_snapshot2,
             equity: ctx.equity,
         };

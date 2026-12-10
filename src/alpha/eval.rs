@@ -222,12 +222,9 @@ fn eval_at_prev(expr: &Expr, ctx: &EvalContext) -> Result<f64, AlphaError> {
             }
         }
         Expr::IndicatorRef { name } => {
-            // For indicator refs at previous bar, we look up prev_indicator_values
-            // which must be stored in context. For now, return current as approximation
-            // TODO: proper previous indicator value tracking
-            ctx.indicator_values
+            ctx.prev_indicator_values
                 .get(name.as_str())
-                .map(|v| *v)
+                .copied()
                 .ok_or_else(|| AlphaError::UnknownIndicator(name.clone()))
         }
         Expr::Literal { value } => Ok(*value),
@@ -268,12 +265,15 @@ mod tests {
         indicators: &'a HashMap<String, f64>,
         state: &'a HashMap<String, f64>,
     ) -> EvalContext<'a> {
+        static EMPTY: std::sync::LazyLock<HashMap<String, f64>> =
+            std::sync::LazyLock::new(HashMap::new);
         EvalContext {
             bar,
             history: &[],
             bar_index: 0,
             params,
             indicator_values: indicators,
+            prev_indicator_values: &EMPTY,
             state,
             equity: 100000.0,
         }
