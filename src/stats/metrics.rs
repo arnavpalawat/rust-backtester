@@ -51,16 +51,20 @@ impl BacktestMetrics {
         };
 
         // Max drawdown
-        let max_drawdown_pct = {
-            let mut peak = f64::NEG_INFINITY;
+        let max_drawdown_pct = if equity_curve.is_empty() {
+            0.0
+        } else {
+            let mut peak = equity_curve[0];
             let mut max_dd = 0.0_f64;
             for &eq in equity_curve {
                 if eq > peak {
                     peak = eq;
                 }
-                let dd = (peak - eq) / peak;
-                if dd > max_dd {
-                    max_dd = dd;
+                if peak > 0.0 {
+                    let dd = (peak - eq) / peak;
+                    if dd > max_dd {
+                        max_dd = dd;
+                    }
                 }
             }
             max_dd * 100.0
@@ -85,7 +89,7 @@ impl BacktestMetrics {
         let profit_factor = if gross_loss > 0.0 {
             gross_profit / gross_loss
         } else if gross_profit > 0.0 {
-            f64::INFINITY
+            9999.99
         } else {
             0.0
         };

@@ -47,16 +47,20 @@ impl TradeLog {
             Some(entry) => {
                 // Closing position (opposite side)
                 if fill.side != entry.side {
+                    // Allocate entry commission proportionally for partial fills
+                    let fill_ratio = (fill.fill_quantity / entry.quantity).min(1.0);
+                    let entry_commission_share = entry.commission * fill_ratio;
+
                     let pnl = match entry.side {
                         Side::Buy => {
                             (fill.fill_price - entry.price) * fill.fill_quantity
                                 - fill.commission
-                                - entry.commission
+                                - entry_commission_share
                         }
                         Side::Sell => {
                             (entry.price - fill.fill_price) * fill.fill_quantity
                                 - fill.commission
-                                - entry.commission
+                                - entry_commission_share
                         }
                     };
 
@@ -68,7 +72,7 @@ impl TradeLog {
                         entry_price: entry.price,
                         exit_price: fill.fill_price,
                         pnl,
-                        commission: fill.commission + entry.commission,
+                        commission: fill.commission + entry_commission_share,
                     });
 
                     let remaining = entry.quantity - fill.fill_quantity;
@@ -77,6 +81,7 @@ impl TradeLog {
                     } else {
                         self.pending_entry = Some(PendingEntry {
                             quantity: remaining,
+                            commission: entry.commission - entry_commission_share,
                             ..entry.clone()
                         });
                     }
