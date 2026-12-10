@@ -12,6 +12,29 @@ Python Strategy (.py)
         └─── Alpha SDK: @alpha decorator → .alpha file → Rust AlphaStrategy
 ```
 
+**Engine pipeline per bar:**
+
+```
+CSV loader → Bar → Portfolio.update_market_value
+                  → Strategy.on_bar (indicators, signals, orders)
+                  → Broker.process_order (slippage, commission, gap-through)
+                  → Portfolio.apply_fill (long/short/flip)
+                  → TradeLog + equity snapshot
+```
+
+## Features
+
+- **Indicators**: SMA, EMA, RSI, ATR, StdDev, RollingMin, RollingMax, FVG (Fair Value Gap), SwingBreak (Break of Structure)
+- **Configurable source**: indicators accept any OHLCV field, not just close
+- **Indicator warmup**: `ready()` trait prevents signals from firing on incomplete data
+- **Short selling**: full support for long, short, partial close, and position flipping
+- **Limit order gap-through**: limit orders fill at open price when the market gaps through
+- **Kill-zone session filters**: time-of-day fields (`hour`, `minute`, `day_of_week`) for session-based filtering
+- **Schema validation**: `AlphaFile::validate()` checks indicator, state_var, and param references at load time
+- **Bounded history**: VecDeque-backed lookback capped at `max_lookback` (default 500) to prevent O(n) memory growth
+- **Data loaders**: standard CSV and HistData.com ASCII format with OHLC validation
+- **Relative-tolerance float comparison**: Eq/Neq in expressions scale tolerance by magnitude
+
 ## Quick Start
 
 ### Option 1: Direct Python Strategy
@@ -70,18 +93,20 @@ engine.run(&mut strategy)?;
 src/
 ├── alpha/              # .alpha file consumer
 │   ├── expr.rs         # Expression tree (tagged enum + serde)
-│   ├── schema.rs       # AlphaFile JSON schema
-│   ├── eval.rs         # Recursive expression evaluator
-│   ├── indicators.rs   # SMA, EMA, RSI, ATR, StdDev
-│   ├── context.rs      # Bar data + eval context
+│   ├── schema.rs       # AlphaFile JSON schema + validate()
+│   ├── eval.rs         # Recursive expression evaluator (relative-tolerance comparisons)
+│   ├── indicators.rs   # SMA, EMA, RSI, ATR, StdDev, RollingMin/Max, FVG, SwingBreak
+│   ├── context.rs      # Bar data + eval context (VecDeque history, time fields)
 │   ├── signal.rs       # Priority-ordered signal resolution
+│   ├── error.rs        # Alpha-specific errors
 │   └── strategy.rs     # AlphaStrategy implementing StrategyCallback
-├── data/               # Bar, BarSeries, CSV loader
-├── engine/             # Backtest loop, event queue
-├── execution/          # Order types, simulated broker
-├── portfolio/          # Position tracking, equity
-├── stats/              # Metrics, trade log
+├── data/               # Bar, BarSeries, CSV loader, HistData loader
+├── engine/             # Backtest loop, event queue, bounded history
+├── execution/          # Order types, simulated broker (slippage, gap-through)
+├── portfolio/          # Position tracking (long/short/flip), equity curve
+├── stats/              # Metrics (Sharpe, drawdown, profit factor), trade log
 ├── strategy/           # StrategyCallback trait, PyStrategy bridge
+├── errors.rs           # BacktestError enum
 └── python/             # PyO3 bindings
 
 alpha_sdk/              # Python SDK for authoring .alpha files
@@ -95,8 +120,13 @@ alpha_sdk/              # Python SDK for authoring .alpha files
 examples/
 ├── golden_cross.py     # Example alpha SDK strategy
 ├── golden_cross.alpha  # Compiled output
+├── lit_strategy.alpha  # LIT (Liquidity Inducement Theorem) ICT strategy
 ├── sma_crossover.py    # Example direct Python strategy
+├── run_alpha.py        # Alpha runner script
 └── sample_data.csv
+
+scripts/
+└── download_histdata.sh  # HistData.com forex data download helper
 ```
 
 ## Building
