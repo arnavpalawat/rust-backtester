@@ -18,7 +18,11 @@ pub fn resolve_signals(
     sorted.sort_by_key(|(_, s)| s.priority);
 
     for (_name, signal) in sorted {
-        let cond = eval(&signal.condition, ctx)?;
+        let cond = match eval(&signal.condition, ctx) {
+            Ok(v) => v,
+            Err(AlphaError::InsufficientHistory { .. }) => continue,
+            Err(e) => return Err(e),
+        };
         if cond.as_bool()? {
             let mut state_updates = HashMap::new();
             for (var, expr) in &signal.state_updates {
