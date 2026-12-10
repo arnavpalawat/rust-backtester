@@ -20,6 +20,18 @@ pub enum BacktestError {
 
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("Empty data: no bars loaded from CSV")]
+    EmptyData,
+
+    #[error("Invalid OHLC data at row {row}: {reason}")]
+    InvalidOhlc { row: usize, reason: String },
+
+    #[error("Insufficient funds: need {need:.2}, have {have:.2}")]
+    InsufficientFunds { need: f64, have: f64 },
+
+    #[error("Insufficient position: need {need:.2}, have {have:.2}")]
+    InsufficientPosition { need: f64, have: f64 },
 }
 
 impl From<BacktestError> for pyo3::PyErr {
