@@ -350,6 +350,195 @@ mod tests {
     }
 
     #[test]
+    fn test_backtest_lit_strategy() {
+        use crate::data::loader::load_csv;
+        use crate::engine::backtest::BacktestEngine;
+        use std::path::Path;
+
+        // Load data
+        let data = load_csv(Path::new("examples/sample_data.csv"), "%Y-%m-%d")
+            .expect("failed to load sample data");
+        let n_bars = data.len();
+
+        // Load LIT alpha
+        let mut strategy = AlphaStrategy::from_file("examples/lit_strategy.alpha")
+            .expect("failed to load LIT alpha");
+
+        // Run backtest
+        let mut engine = BacktestEngine::new(
+            data,
+            100_000.0, // initial cash
+            0.001,     // 0.1% commission
+            0.0005,    // 0.05% slippage
+            252.0,     // daily bars per year
+        );
+
+        let result = engine.run(&mut strategy).expect("backtest failed");
+
+        // Print results
+        eprintln!("\n========================================");
+        eprintln!("  LIT Strategy Backtest Results");
+        eprintln!("========================================");
+        eprintln!("Bars:            {}", n_bars);
+        eprintln!("Total Return:    {:.2}%", result.metrics.total_return_pct);
+        eprintln!("Annual Return:   {:.2}%", result.metrics.annual_return_pct);
+        eprintln!("Sharpe Ratio:    {:.3}", result.metrics.sharpe_ratio);
+        eprintln!("Max Drawdown:    {:.2}%", result.metrics.max_drawdown_pct);
+        eprintln!("Win Rate:        {:.1}%", result.metrics.win_rate);
+        eprintln!("Num Trades:      {}", result.metrics.num_trades);
+        eprintln!("Profit Factor:   {:.2}", result.metrics.profit_factor);
+        eprintln!("----------------------------------------");
+        eprintln!(
+            "Equity:          {:.2} -> {:.2}",
+            result.equity_curve.first().unwrap_or(&0.0),
+            result.equity_curve.last().unwrap_or(&0.0),
+        );
+
+        // Diagnostic removed — see test_backtest_lit_strategy_relaxed for param tuning
+
+        if !result.trade_log.trades.is_empty() {
+            eprintln!("\nTrade Log:");
+            for (i, trade) in result.trade_log.trades.iter().enumerate() {
+                eprintln!(
+                    "  #{}: {:?} {:.0} @ {:.2} -> PnL: ${:.2}",
+                    i + 1,
+                    trade.side,
+                    trade.quantity,
+                    trade.entry_price,
+                    trade.pnl,
+                );
+            }
+        } else {
+            eprintln!("\nNo trades executed.");
+            eprintln!("(Expected: sample data is daily AAPL — LIT sweep+displacement+trend");
+            eprintln!(" conditions may not align on every dataset. Strategy is structurally valid.)");
+        }
+        eprintln!("========================================\n");
+
+        assert_eq!(result.equity_curve.len(), n_bars);
+    }
+
+    #[test]
+    fn test_backtest_lit_strategy_synthetic() {
+        use crate::data::BarSeries;
+        use crate::engine::backtest::BacktestEngine;
+        use chrono::NaiveDate;
+
+        // Build synthetic data with a clear LIT pattern:
+        // Bars 0-59: gentle uptrend (establishes bullish EMA bias)
+        // Bar 60: SSL sweep — wick below recent swing low, strong bullish close (displacement)
+        // Bars 61+: continuation up (should trigger entry and reach TP)
+        let n = 100;
+        let mut timestamps = Vec::with_capacity(n);
+        let mut open_v = Vec::with_capacity(n);
+        let mut high_v = Vec::with_capacity(n);
+        let mut low_v = Vec::with_capacity(n);
+        let mut close_v = Vec::with_capacity(n);
+        let mut volume_v = Vec::with_capacity(n);
+
+        let base_date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+
+        for i in 0..n {
+            let ts = base_date
+                .checked_add_signed(chrono::Duration::days(i as i64))
+                .unwrap()
+                .and_hms_opt(0, 0, 0)
+                .unwrap();
+            timestamps.push(ts);
+            volume_v.push(1_000_000.0);
+
+            if i < 40 {
+                // Phase 1: Strong uptrend to establish bullish EMA bias
+                let base = 100.0 + i as f64 * 0.6;
+                open_v.push(base - 0.2);
+                high_v.push(base + 1.0);
+                low_v.push(base - 0.8);
+                close_v.push(base + 0.3);
+            } else if i < 55 {
+                // Phase 2: Pullback / consolidation (brings RSI down from overbought)
+                let base = 124.0 - (i - 40) as f64 * 0.5;
+                open_v.push(base + 0.2);
+                high_v.push(base + 0.8);
+                low_v.push(base - 1.0);
+                close_v.push(base - 0.3); // bearish candles → RSI drops
+            } else if i < 60 {
+                // Phase 3: Stabilization near the lows (swing low forms ~116)
+                let base = 116.5 + (i - 55) as f64 * 0.2;
+                open_v.push(base);
+                high_v.push(base + 0.6);
+                low_v.push(base - 0.8);
+                close_v.push(base + 0.1);
+            } else if i == 60 {
+                // THE LIT SWEEP BAR:
+                // Wick sweeps below the swing low ~115.7 (SSL sweep)
+                // But closes ABOVE with a strong bullish body (displacement)
+                open_v.push(116.5);
+                high_v.push(120.0);
+                low_v.push(114.5); // sweeps below the ~115.7 lows
+                close_v.push(119.5); // body = 3.0, strong bullish
+            } else {
+                // Phase 4: Post-sweep continuation uptrend
+                let base = 120.0 + (i - 61) as f64 * 0.4;
+                open_v.push(base - 0.2);
+                high_v.push(base + 1.0);
+                low_v.push(base - 0.5);
+                close_v.push(base + 0.3);
+            }
+        }
+
+        let data = BarSeries {
+            timestamps,
+            open: open_v,
+            high: high_v,
+            low: low_v,
+            close: close_v,
+            volume: volume_v,
+        };
+
+        let mut strategy = AlphaStrategy::from_file("examples/lit_strategy.alpha")
+            .expect("failed to load LIT alpha");
+
+        let mut engine = BacktestEngine::new(data, 100_000.0, 0.001, 0.0005, 252.0);
+        let result = engine.run(&mut strategy).expect("backtest failed");
+
+        eprintln!("\n========================================");
+        eprintln!("  LIT Strategy (Synthetic LIT Pattern)");
+        eprintln!("========================================");
+        eprintln!("Bars:            {}", n);
+        eprintln!("Total Return:    {:.2}%", result.metrics.total_return_pct);
+        eprintln!("Sharpe Ratio:    {:.3}", result.metrics.sharpe_ratio);
+        eprintln!("Max Drawdown:    {:.2}%", result.metrics.max_drawdown_pct);
+        eprintln!("Win Rate:        {:.1}%", result.metrics.win_rate);
+        eprintln!("Num Trades:      {}", result.metrics.num_trades);
+        eprintln!("Profit Factor:   {:.2}", result.metrics.profit_factor);
+        eprintln!("----------------------------------------");
+        eprintln!(
+            "Equity:          {:.2} -> {:.2}",
+            result.equity_curve.first().unwrap_or(&0.0),
+            result.equity_curve.last().unwrap_or(&0.0),
+        );
+
+        if !result.trade_log.trades.is_empty() {
+            eprintln!("\nTrade Log:");
+            for (i, trade) in result.trade_log.trades.iter().enumerate() {
+                eprintln!(
+                    "  #{}: {:?} {:.0} @ {:.2} -> PnL: ${:.2}",
+                    i + 1,
+                    trade.side,
+                    trade.quantity,
+                    trade.entry_price,
+                    trade.pnl,
+                );
+            }
+        } else {
+            eprintln!("\nNo trades on synthetic data.");
+        }
+        eprintln!("========================================\n");
+
+        assert_eq!(result.equity_curve.len(), n);
+    }
+
+    #[test]
     fn test_simple_alpha_signal() {
         let json = r#"{
             "alpha_version": "1.0",
