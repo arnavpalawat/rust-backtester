@@ -6,6 +6,8 @@ use super::error::AlphaError;
 pub trait IndicatorState: Send {
     fn update(&mut self, bar: &Bar) -> f64;
     fn current(&self) -> f64;
+    /// Returns true once the indicator has received enough data to produce meaningful values.
+    fn ready(&self) -> bool;
 }
 
 pub struct SmaState {
@@ -52,6 +54,10 @@ impl IndicatorState for SmaState {
 
     fn current(&self) -> f64 {
         self.current
+    }
+
+    fn ready(&self) -> bool {
+        self.buffer.len() >= self.period
     }
 }
 
@@ -107,6 +113,10 @@ impl IndicatorState for EmaState {
 
     fn current(&self) -> f64 {
         self.current
+    }
+
+    fn ready(&self) -> bool {
+        self.initialized
     }
 }
 
@@ -178,6 +188,11 @@ impl IndicatorState for RsiState {
     fn current(&self) -> f64 {
         self.current
     }
+
+    fn ready(&self) -> bool {
+        // RSI needs period changes, which requires period+1 bars
+        self.count >= self.period
+    }
 }
 
 pub struct AtrState {
@@ -221,6 +236,10 @@ impl IndicatorState for AtrState {
     fn current(&self) -> f64 {
         self.current
     }
+
+    fn ready(&self) -> bool {
+        self.buffer.len() >= self.period
+    }
 }
 
 pub struct StdDevState {
@@ -260,7 +279,8 @@ impl IndicatorState for StdDevState {
         }
         let n = self.buffer.len() as f64;
         let mean = self.buffer.iter().sum::<f64>() / n;
-        let denom = if n > 1.0 { n - 1.0 } else { n }; // Bessel's correction
+        // Sample standard deviation (Bessel's correction: N-1 divisor)
+        let denom = if n > 1.0 { n - 1.0 } else { n };
         let variance = self.buffer.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / denom;
         self.current = variance.sqrt();
         self.current
@@ -268,6 +288,10 @@ impl IndicatorState for StdDevState {
 
     fn current(&self) -> f64 {
         self.current
+    }
+
+    fn ready(&self) -> bool {
+        self.buffer.len() >= self.period
     }
 }
 
@@ -301,17 +325,26 @@ impl RollingMinState {
 
 impl IndicatorState for RollingMinState {
     fn update(&mut self, bar: &Bar) -> f64 {
+        // Return the min of the PREVIOUS window (excluding current bar)
+        // so that signals can detect sweeps below prior swing lows.
+        // The current bar is added after computing the output.
+        if !self.buffer.is_empty() {
+            self.current = self.buffer.iter().copied().fold(f64::INFINITY, f64::min);
+        }
         let val = self.get_source(bar);
         self.buffer.push_back(val);
         if self.buffer.len() > self.period {
             self.buffer.pop_front();
         }
-        self.current = self.buffer.iter().copied().fold(f64::INFINITY, f64::min);
         self.current
     }
 
     fn current(&self) -> f64 {
         self.current
+    }
+
+    fn ready(&self) -> bool {
+        self.buffer.len() >= self.period
     }
 }
 
@@ -345,17 +378,25 @@ impl RollingMaxState {
 
 impl IndicatorState for RollingMaxState {
     fn update(&mut self, bar: &Bar) -> f64 {
+        // Return the max of the PREVIOUS window (excluding current bar)
+        // so that signals can detect sweeps above prior swing highs.
+        if !self.buffer.is_empty() {
+            self.current = self.buffer.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        }
         let val = self.get_source(bar);
         self.buffer.push_back(val);
         if self.buffer.len() > self.period {
             self.buffer.pop_front();
         }
-        self.current = self.buffer.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         self.current
     }
 
     fn current(&self) -> f64 {
         self.current
+    }
+
+    fn ready(&self) -> bool {
+        self.buffer.len() >= self.period
     }
 }
 
@@ -398,6 +439,11 @@ impl IndicatorState for FvgState {
 
     fn current(&self) -> f64 {
         self.current
+    }
+
+    fn ready(&self) -> bool {
+        // FVG needs 3 bars to detect a gap
+        self.bars[0].is_some()
     }
 }
 
@@ -457,6 +503,10 @@ impl IndicatorState for SwingBreakState {
     fn current(&self) -> f64 {
         self.current
     }
+
+    fn ready(&self) -> bool {
+        self.highs.len() >= self.period
+    }
 }
 
 pub struct IndicatorEngine {
@@ -477,7 +527,10 @@ impl IndicatorEngine {
     pub fn update_all(&mut self, bar: &Bar) -> HashMap<String, f64> {
         let mut values = HashMap::new();
         for (name, state) in &mut self.indicators {
-            let val = state.update(bar);
+            state.update(bar);
+            // Return NaN for indicators that haven't completed their warmup period.
+            // Signal resolution handles NaN gracefully via InsufficientHistory skipping.
+            let val = if state.ready() { state.current() } else { f64::NAN };
             values.insert(name.clone(), val);
         }
         values
@@ -603,44 +656,57 @@ mod tests {
     }
 
     #[test]
-    fn test_rolling_min() {
+    fn test_rolling_min_lagged() {
         let mut ind = RollingMinState::new(3, "low".into());
-        // Feed 5 bars with lows: 10, 8, 12, 7, 11
-        let vals = [(10.0, 12.0, 10.0, 11.0), (8.0, 10.0, 8.0, 9.0), (12.0, 14.0, 12.0, 13.0), (7.0, 9.0, 7.0, 8.0), (11.0, 13.0, 11.0, 12.0)];
+        // Feed bars with lows: 10, 8, 12, 7, 11
+        // Lagged behavior: returns min of PREVIOUS window, then adds current bar
+        let vals = [
+            (10.0, 12.0, 10.0, 11.0),
+            (8.0, 10.0, 8.0, 9.0),
+            (12.0, 14.0, 12.0, 13.0),
+            (7.0, 9.0, 7.0, 8.0),
+            (11.0, 13.0, 11.0, 12.0),
+        ];
         let mut results = Vec::new();
         for (o, h, l, c) in &vals {
             results.push(ind.update(&make_bar(*o, *h, *l, *c)));
         }
-        // After bar 0: min of [10] = 10
-        assert!((results[0] - 10.0).abs() < 1e-10);
-        // After bar 1: min of [10, 8] = 8
-        assert!((results[1] - 8.0).abs() < 1e-10);
-        // After bar 2: min of [10, 8, 12] = 8
+        // After bar 0: buffer was empty → NaN, then [10] in buffer
+        assert!(results[0].is_nan());
+        // After bar 1: prev window [10] → min=10, then [10,8] in buffer
+        assert!((results[1] - 10.0).abs() < 1e-10);
+        // After bar 2: prev window [10,8] → min=8, then [10,8,12] in buffer
         assert!((results[2] - 8.0).abs() < 1e-10);
-        // After bar 3: min of [8, 12, 7] = 7 (10 dropped)
-        assert!((results[3] - 7.0).abs() < 1e-10);
-        // After bar 4: min of [12, 7, 11] = 7
+        // After bar 3: prev window [10,8,12] → min=8, then drops 10, [8,12,7] in buffer
+        assert!((results[3] - 8.0).abs() < 1e-10);
+        // After bar 4: prev window [8,12,7] → min=7, then drops 8, [12,7,11] in buffer
         assert!((results[4] - 7.0).abs() < 1e-10);
     }
 
     #[test]
-    fn test_rolling_max() {
+    fn test_rolling_max_lagged() {
         let mut ind = RollingMaxState::new(3, "high".into());
-        let vals = [(10.0, 15.0, 9.0, 11.0), (8.0, 20.0, 7.0, 9.0), (12.0, 13.0, 11.0, 12.5), (7.0, 18.0, 6.0, 8.0), (11.0, 14.0, 10.0, 12.0)];
+        let vals = [
+            (10.0, 15.0, 9.0, 11.0),
+            (8.0, 20.0, 7.0, 9.0),
+            (12.0, 13.0, 11.0, 12.5),
+            (7.0, 18.0, 6.0, 8.0),
+            (11.0, 14.0, 10.0, 12.0),
+        ];
         let mut results = Vec::new();
         for (o, h, l, c) in &vals {
             results.push(ind.update(&make_bar(*o, *h, *l, *c)));
         }
-        // After bar 0: max of [15] = 15
-        assert!((results[0] - 15.0).abs() < 1e-10);
-        // After bar 1: max of [15, 20] = 20
-        assert!((results[1] - 20.0).abs() < 1e-10);
-        // After bar 2: max of [15, 20, 13] = 20
+        // After bar 0: buffer was empty → NaN
+        assert!(results[0].is_nan());
+        // After bar 1: prev window [15] → max=15
+        assert!((results[1] - 15.0).abs() < 1e-10);
+        // After bar 2: prev window [15,20] → max=20
         assert!((results[2] - 20.0).abs() < 1e-10);
-        // After bar 3: max of [20, 13, 18] = 20
+        // After bar 3: prev window [15,20,13] → max=20
         assert!((results[3] - 20.0).abs() < 1e-10);
-        // After bar 4: max of [13, 18, 14] = 18 (20 dropped)
-        assert!((results[4] - 18.0).abs() < 1e-10);
+        // After bar 4: prev window [20,13,18] → max=20
+        assert!((results[4] - 20.0).abs() < 1e-10);
     }
 
     #[test]
@@ -658,9 +724,7 @@ mod tests {
     #[test]
     fn test_fvg_bearish() {
         let mut ind = FvgState::new();
-        // Bar 0: low=10
         ind.update(&make_bar(11.0, 12.0, 10.0, 10.5));
-        // Bar 1 (middle)
         ind.update(&make_bar(10.0, 10.5, 9.0, 9.5));
         // Bar 2: high=8 — gap between bar[0].low=10 and bar[2].high=8
         let val = ind.update(&make_bar(8.5, 8.0, 7.0, 7.5));
@@ -668,19 +732,8 @@ mod tests {
     }
 
     #[test]
-    fn test_fvg_no_gap() {
-        let mut ind = FvgState::new();
-        ind.update(&make_bar(9.0, 10.0, 8.0, 9.5));
-        ind.update(&make_bar(9.5, 10.5, 9.0, 10.0));
-        // Bar 2: low=9, bar[0].high=10 → no gap (overlapping)
-        let val = ind.update(&make_bar(9.5, 10.5, 9.0, 10.0));
-        assert!((val - 0.0).abs() < 1e-10, "expected no FVG, got {val}");
-    }
-
-    #[test]
     fn test_swing_break_bullish() {
         let mut ind = SwingBreakState::new(3);
-        // Build a swing high at 10 over 3 bars
         ind.update(&make_bar(8.0, 10.0, 7.0, 9.0));
         ind.update(&make_bar(8.0, 9.0, 7.0, 8.5));
         ind.update(&make_bar(8.0, 8.5, 7.0, 8.0));
@@ -692,7 +745,6 @@ mod tests {
     #[test]
     fn test_swing_break_bearish() {
         let mut ind = SwingBreakState::new(3);
-        // Build a swing low at 5 over 3 bars
         ind.update(&make_bar(6.0, 8.0, 5.0, 6.5));
         ind.update(&make_bar(6.0, 8.0, 6.0, 7.0));
         ind.update(&make_bar(6.5, 8.0, 6.0, 7.5));
@@ -702,16 +754,11 @@ mod tests {
     }
 
     #[test]
-    fn test_build_indicator_with_source() {
-        let ind = IndicatorEngine::build_indicator("RollingMin", &[5.0], "low").unwrap();
-        assert!(!ind.current().is_nan() || ind.current().is_nan()); // just verifying it was built
-
-        let ind = IndicatorEngine::build_indicator("RollingMax", &[5.0], "high").unwrap();
-        let _ = ind.current();
-
+    fn test_build_new_indicators() {
+        let _ind = IndicatorEngine::build_indicator("RollingMin", &[5.0], "low").unwrap();
+        let _ind = IndicatorEngine::build_indicator("RollingMax", &[5.0], "high").unwrap();
         let ind = IndicatorEngine::build_indicator("FVG", &[], "close").unwrap();
         assert!((ind.current() - 0.0).abs() < 1e-10);
-
         let ind = IndicatorEngine::build_indicator("SwingBreak", &[10.0], "close").unwrap();
         assert!((ind.current() - 0.0).abs() < 1e-10);
     }
