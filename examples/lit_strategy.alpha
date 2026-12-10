@@ -3,11 +3,17 @@
   "metadata": {
     "name": "LIT_LiquidityInducementTheorem",
     "author": "ReimFX-adapted",
-    "description": "Liquidity Inducement Theorem strategy: detects sell-side/buy-side liquidity sweeps (wicks beyond recent swing extremes with body rejection), confirms with displacement (strong candles measured by ATR multiple), filters by trend direction (EMA) and momentum (RSI). Enters in the institutional direction after sweep + displacement. Exits via partial TP at 2R, full exit at 3R, structure break (EMA cross), or time stop. NOTE: This is a bar-level approximation of LIT — true structural analysis (BOS, CHoCH, order blocks, FVGs) requires custom indicators beyond the current DSL. The swing extremes are approximated via sampled lookback offsets.",
-    "created_at": "2026-12-09",
-    "universe": ["EURUSD", "GBPUSD", "XAUUSD", "ES", "NQ"]
+    "description": "Liquidity Inducement Theorem strategy using proper rolling swing detection, FVG confirmation, BOS displacement, and kill-zone session filters. Enters institutional direction after sweep + displacement + FVG. Exits via partial TP at 2R (once), full exit at 3R, structure break, or time stop.",
+    "created_at": "2026-12-10",
+    "universe": ["EURUSD", "GBPUSD", "XAUUSD"]
   },
   "params": {
+    "swing_period": {
+      "type": "int",
+      "default": 20,
+      "min": 5,
+      "max": 50
+    },
     "trend_fast_period": {
       "type": "int",
       "default": 20,
@@ -32,24 +38,6 @@
       "min": 0.1,
       "max": 4.0
     },
-    "rsi_period": {
-      "type": "int",
-      "default": 14,
-      "min": 5,
-      "max": 50
-    },
-    "rsi_discount_threshold": {
-      "type": "float",
-      "default": 50.0,
-      "min": 20.0,
-      "max": 60.0
-    },
-    "rsi_premium_threshold": {
-      "type": "float",
-      "default": 50.0,
-      "min": 40.0,
-      "max": 80.0
-    },
     "risk_pct": {
       "type": "float",
       "default": 0.01
@@ -59,6 +47,22 @@
       "default": 50,
       "min": 10,
       "max": 200
+    },
+    "london_open_hour": {
+      "type": "int",
+      "default": 2
+    },
+    "london_close_hour": {
+      "type": "int",
+      "default": 5
+    },
+    "ny_open_hour": {
+      "type": "int",
+      "default": 7
+    },
+    "ny_close_hour": {
+      "type": "int",
+      "default": 10
     }
   },
   "state_vars": {
@@ -73,22 +77,26 @@
     "entry_price": {
       "type": "float",
       "initial": 0
+    },
+    "tp1_taken": {
+      "type": "float",
+      "initial": 0
     }
   },
   "indicators": {
     "ema_fast": {
       "func": "EMA",
       "args": [
-        { "type": "DataField", "field": "close" },
         { "type": "Param", "name": "trend_fast_period" }
-      ]
+      ],
+      "source": "close"
     },
     "ema_slow": {
       "func": "EMA",
       "args": [
-        { "type": "DataField", "field": "close" },
         { "type": "Param", "name": "trend_slow_period" }
-      ]
+      ],
+      "source": "close"
     },
     "atr": {
       "func": "ATR",
@@ -96,10 +104,28 @@
         { "type": "Param", "name": "atr_period" }
       ]
     },
-    "rsi": {
-      "func": "RSI",
+    "swing_low": {
+      "func": "RollingMin",
       "args": [
-        { "type": "Param", "name": "rsi_period" }
+        { "type": "Param", "name": "swing_period" }
+      ],
+      "source": "low"
+    },
+    "swing_high": {
+      "func": "RollingMax",
+      "args": [
+        { "type": "Param", "name": "swing_period" }
+      ],
+      "source": "high"
+    },
+    "fvg": {
+      "func": "FVG",
+      "args": []
+    },
+    "swing_break": {
+      "func": "SwingBreak",
+      "args": [
+        { "type": "Param", "name": "swing_period" }
       ]
     }
   },
@@ -118,58 +144,61 @@
             "right": { "type": "Literal", "value": 0.0 }
           },
           {
-            "_comment": "SSL SWEEP: current low wicks below the approximate recent swing low (sampled min of lows at offsets 3,5,8,10,13)",
+            "_comment": "KILL ZONE: London (2-5 UTC) or NY (7-10 UTC) session",
+            "type": "BoolOp",
+            "op": "Or",
+            "values": [
+              {
+                "type": "BoolOp",
+                "op": "And",
+                "values": [
+                  {
+                    "type": "Compare",
+                    "op": "Gte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "london_open_hour" }
+                  },
+                  {
+                    "type": "Compare",
+                    "op": "Lte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "london_close_hour" }
+                  }
+                ]
+              },
+              {
+                "type": "BoolOp",
+                "op": "And",
+                "values": [
+                  {
+                    "type": "Compare",
+                    "op": "Gte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "ny_open_hour" }
+                  },
+                  {
+                    "type": "Compare",
+                    "op": "Lte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "ny_close_hour" }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "_comment": "SSL SWEEP: current low wicks below the rolling swing low",
             "type": "Compare",
             "op": "Lt",
             "left": { "type": "DataField", "field": "low" },
-            "right": {
-              "type": "BinOp",
-              "op": "Min",
-              "left": {
-                "type": "BinOp",
-                "op": "Min",
-                "left": {
-                  "type": "BinOp",
-                  "op": "Min",
-                  "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 3 },
-                  "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 5 }
-                },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 8 }
-              },
-              "right": {
-                "type": "BinOp",
-                "op": "Min",
-                "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 10 },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 13 }
-              }
-            }
+            "right": { "type": "IndicatorRef", "name": "swing_low" }
           },
           {
-            "_comment": "REJECTION: candle body closes ABOVE the approximate swing low (swept and rejected)",
+            "_comment": "REJECTION: candle body closes above the swing low",
             "type": "Compare",
             "op": "Gt",
             "left": { "type": "DataField", "field": "close" },
-            "right": {
-              "type": "BinOp",
-              "op": "Min",
-              "left": {
-                "type": "BinOp",
-                "op": "Min",
-                "left": {
-                  "type": "BinOp",
-                  "op": "Min",
-                  "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 3 },
-                  "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 5 }
-                },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 8 }
-              },
-              "right": {
-                "type": "BinOp",
-                "op": "Min",
-                "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 10 },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "low" }, "periods": 13 }
-              }
-            }
+            "right": { "type": "IndicatorRef", "name": "swing_low" }
           },
           {
             "_comment": "DISPLACEMENT: strong bullish candle body > displacement_atr_mult * ATR",
@@ -189,11 +218,18 @@
             }
           },
           {
-            "_comment": "DISCOUNT ZONE: the sweep low is below EMA slow (price swept into discount territory relative to trend)",
+            "_comment": "DISCOUNT ZONE: sweep low is below EMA slow",
             "type": "Compare",
             "op": "Lt",
             "left": { "type": "DataField", "field": "low" },
             "right": { "type": "IndicatorRef", "name": "ema_slow" }
+          },
+          {
+            "_comment": "FVG CONFIRMATION: bullish fair value gap present (gap > 0)",
+            "type": "Compare",
+            "op": "Gt",
+            "left": { "type": "IndicatorRef", "name": "fvg" },
+            "right": { "type": "Literal", "value": 0.0 }
           }
         ]
       },
@@ -201,7 +237,8 @@
       "state_updates": {
         "position_dir": { "type": "Literal", "value": 1.0 },
         "bars_in_trade": { "type": "Literal", "value": 0.0 },
-        "entry_price": { "type": "DataField", "field": "close" }
+        "entry_price": { "type": "DataField", "field": "close" },
+        "tp1_taken": { "type": "Literal", "value": 0.0 }
       }
     },
 
@@ -212,65 +249,67 @@
         "op": "And",
         "values": [
           {
-            "_comment": "Must be flat",
             "type": "Compare",
             "op": "Eq",
             "left": { "type": "StateVar", "name": "position_dir" },
             "right": { "type": "Literal", "value": 0.0 }
           },
           {
-            "_comment": "BSL SWEEP: current high wicks above the approximate recent swing high",
+            "_comment": "KILL ZONE: London or NY session",
+            "type": "BoolOp",
+            "op": "Or",
+            "values": [
+              {
+                "type": "BoolOp",
+                "op": "And",
+                "values": [
+                  {
+                    "type": "Compare",
+                    "op": "Gte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "london_open_hour" }
+                  },
+                  {
+                    "type": "Compare",
+                    "op": "Lte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "london_close_hour" }
+                  }
+                ]
+              },
+              {
+                "type": "BoolOp",
+                "op": "And",
+                "values": [
+                  {
+                    "type": "Compare",
+                    "op": "Gte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "ny_open_hour" }
+                  },
+                  {
+                    "type": "Compare",
+                    "op": "Lte",
+                    "left": { "type": "DataField", "field": "hour" },
+                    "right": { "type": "Param", "name": "ny_close_hour" }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "_comment": "BSL SWEEP: current high wicks above the rolling swing high",
             "type": "Compare",
             "op": "Gt",
             "left": { "type": "DataField", "field": "high" },
-            "right": {
-              "type": "BinOp",
-              "op": "Max",
-              "left": {
-                "type": "BinOp",
-                "op": "Max",
-                "left": {
-                  "type": "BinOp",
-                  "op": "Max",
-                  "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 3 },
-                  "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 5 }
-                },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 8 }
-              },
-              "right": {
-                "type": "BinOp",
-                "op": "Max",
-                "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 10 },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 13 }
-              }
-            }
+            "right": { "type": "IndicatorRef", "name": "swing_high" }
           },
           {
-            "_comment": "REJECTION: candle body closes BELOW the approximate swing high",
+            "_comment": "REJECTION: candle body closes below the swing high",
             "type": "Compare",
             "op": "Lt",
             "left": { "type": "DataField", "field": "close" },
-            "right": {
-              "type": "BinOp",
-              "op": "Max",
-              "left": {
-                "type": "BinOp",
-                "op": "Max",
-                "left": {
-                  "type": "BinOp",
-                  "op": "Max",
-                  "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 3 },
-                  "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 5 }
-                },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 8 }
-              },
-              "right": {
-                "type": "BinOp",
-                "op": "Max",
-                "left": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 10 },
-                "right": { "type": "Lookback", "expr": { "type": "DataField", "field": "high" }, "periods": 13 }
-              }
-            }
+            "right": { "type": "IndicatorRef", "name": "swing_high" }
           },
           {
             "_comment": "DISPLACEMENT: strong bearish candle body > displacement_atr_mult * ATR",
@@ -290,11 +329,18 @@
             }
           },
           {
-            "_comment": "PREMIUM ZONE: the sweep high is above EMA slow (price swept into premium territory relative to trend)",
+            "_comment": "PREMIUM ZONE: sweep high is above EMA slow",
             "type": "Compare",
             "op": "Gt",
             "left": { "type": "DataField", "field": "high" },
             "right": { "type": "IndicatorRef", "name": "ema_slow" }
+          },
+          {
+            "_comment": "FVG CONFIRMATION: bearish fair value gap present (gap < 0)",
+            "type": "Compare",
+            "op": "Lt",
+            "left": { "type": "IndicatorRef", "name": "fvg" },
+            "right": { "type": "Literal", "value": 0.0 }
           }
         ]
       },
@@ -302,7 +348,8 @@
       "state_updates": {
         "position_dir": { "type": "Literal", "value": -1.0 },
         "bars_in_trade": { "type": "Literal", "value": 0.0 },
-        "entry_price": { "type": "DataField", "field": "close" }
+        "entry_price": { "type": "DataField", "field": "close" },
+        "tp1_taken": { "type": "Literal", "value": 0.0 }
       }
     },
 
@@ -313,14 +360,20 @@
         "op": "And",
         "values": [
           {
-            "_comment": "In a long position",
             "type": "Compare",
             "op": "Gt",
             "left": { "type": "StateVar", "name": "position_dir" },
             "right": { "type": "Literal", "value": 0.5 }
           },
           {
-            "_comment": "TP1: profit exceeds 2 * ATR (opposing liquidity partially reached)",
+            "_comment": "TP1 not yet taken",
+            "type": "Compare",
+            "op": "Eq",
+            "left": { "type": "StateVar", "name": "tp1_taken" },
+            "right": { "type": "Literal", "value": 0.0 }
+          },
+          {
+            "_comment": "TP1: profit exceeds 2 * ATR",
             "type": "Compare",
             "op": "Gt",
             "left": {
@@ -339,7 +392,9 @@
         ]
       },
       "action": "ReduceHalf",
-      "state_updates": {}
+      "state_updates": {
+        "tp1_taken": { "type": "Literal", "value": 1.0 }
+      }
     },
 
     "tp1_short": {
@@ -349,14 +404,20 @@
         "op": "And",
         "values": [
           {
-            "_comment": "In a short position",
             "type": "Compare",
             "op": "Lt",
             "left": { "type": "StateVar", "name": "position_dir" },
             "right": { "type": "Literal", "value": -0.5 }
           },
           {
-            "_comment": "TP1: profit exceeds 2 * ATR (opposing liquidity partially reached)",
+            "_comment": "TP1 not yet taken",
+            "type": "Compare",
+            "op": "Eq",
+            "left": { "type": "StateVar", "name": "tp1_taken" },
+            "right": { "type": "Literal", "value": 0.0 }
+          },
+          {
+            "_comment": "TP1: profit exceeds 2 * ATR",
             "type": "Compare",
             "op": "Gt",
             "left": {
@@ -375,7 +436,9 @@
         ]
       },
       "action": "ReduceHalf",
-      "state_updates": {}
+      "state_updates": {
+        "tp1_taken": { "type": "Literal", "value": 1.0 }
+      }
     },
 
     "exit_long": {
@@ -391,12 +454,11 @@
             "right": { "type": "Literal", "value": 0.5 }
           },
           {
-            "_comment": "Exit on: TP2 (3R profit), structure break (EMA cross against), or time stop",
             "type": "BoolOp",
             "op": "Or",
             "values": [
               {
-                "_comment": "TP2: profit exceeds 3 * ATR (full opposing liquidity target)",
+                "_comment": "TP2: profit exceeds 3 * ATR",
                 "type": "Compare",
                 "op": "Gt",
                 "left": {
@@ -413,11 +475,11 @@
                 }
               },
               {
-                "_comment": "STRUCTURE BREAK: EMA fast crosses below EMA slow (trend reversal)",
-                "type": "Cross",
-                "direction": "Below",
-                "left": { "type": "IndicatorRef", "name": "ema_fast" },
-                "right": { "type": "IndicatorRef", "name": "ema_slow" }
+                "_comment": "STRUCTURE BREAK: bearish BOS detected",
+                "type": "Compare",
+                "op": "Lt",
+                "left": { "type": "IndicatorRef", "name": "swing_break" },
+                "right": { "type": "Literal", "value": -0.5 }
               },
               {
                 "_comment": "TIME STOP: exceeded max hold period",
@@ -433,7 +495,8 @@
       "action": "Flat",
       "state_updates": {
         "position_dir": { "type": "Literal", "value": 0.0 },
-        "entry_price": { "type": "Literal", "value": 0.0 }
+        "entry_price": { "type": "Literal", "value": 0.0 },
+        "tp1_taken": { "type": "Literal", "value": 0.0 }
       }
     },
 
@@ -450,7 +513,6 @@
             "right": { "type": "Literal", "value": -0.5 }
           },
           {
-            "_comment": "Exit on: TP2 (3R profit), structure break (EMA cross against), or time stop",
             "type": "BoolOp",
             "op": "Or",
             "values": [
@@ -472,11 +534,11 @@
                 }
               },
               {
-                "_comment": "STRUCTURE BREAK: EMA fast crosses above EMA slow",
-                "type": "Cross",
-                "direction": "Above",
-                "left": { "type": "IndicatorRef", "name": "ema_fast" },
-                "right": { "type": "IndicatorRef", "name": "ema_slow" }
+                "_comment": "STRUCTURE BREAK: bullish BOS detected",
+                "type": "Compare",
+                "op": "Gt",
+                "left": { "type": "IndicatorRef", "name": "swing_break" },
+                "right": { "type": "Literal", "value": 0.5 }
               },
               {
                 "_comment": "TIME STOP: exceeded max hold period",
@@ -492,7 +554,8 @@
       "action": "Flat",
       "state_updates": {
         "position_dir": { "type": "Literal", "value": 0.0 },
-        "entry_price": { "type": "Literal", "value": 0.0 }
+        "entry_price": { "type": "Literal", "value": 0.0 },
+        "tp1_taken": { "type": "Literal", "value": 0.0 }
       }
     }
   },
@@ -510,6 +573,10 @@
     "entry_price": {
       "type": "StateVar",
       "name": "entry_price"
+    },
+    "tp1_taken": {
+      "type": "StateVar",
+      "name": "tp1_taken"
     }
   },
   "position_sizing": null
