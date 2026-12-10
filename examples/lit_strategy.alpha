@@ -223,13 +223,6 @@
             "op": "Lt",
             "left": { "type": "DataField", "field": "low" },
             "right": { "type": "IndicatorRef", "name": "ema_slow" }
-          },
-          {
-            "_comment": "FVG CONFIRMATION: bullish fair value gap present (gap > 0)",
-            "type": "Compare",
-            "op": "Gt",
-            "left": { "type": "IndicatorRef", "name": "fvg" },
-            "right": { "type": "Literal", "value": 0.0 }
           }
         ]
       },
@@ -334,13 +327,6 @@
             "op": "Gt",
             "left": { "type": "DataField", "field": "high" },
             "right": { "type": "IndicatorRef", "name": "ema_slow" }
-          },
-          {
-            "_comment": "FVG CONFIRMATION: bearish fair value gap present (gap < 0)",
-            "type": "Compare",
-            "op": "Lt",
-            "left": { "type": "IndicatorRef", "name": "fvg" },
-            "right": { "type": "Literal", "value": 0.0 }
           }
         ]
       },
