@@ -129,7 +129,7 @@ impl RsiState {
             avg_loss: 0.0,
             prev_val: None,
             count: 0,
-            current: 50.0,
+            current: f64::NAN,
         }
     }
 
@@ -260,8 +260,197 @@ impl IndicatorState for StdDevState {
         }
         let n = self.buffer.len() as f64;
         let mean = self.buffer.iter().sum::<f64>() / n;
-        let variance = self.buffer.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / n;
+        let denom = if n > 1.0 { n - 1.0 } else { n }; // Bessel's correction
+        let variance = self.buffer.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / denom;
         self.current = variance.sqrt();
+        self.current
+    }
+
+    fn current(&self) -> f64 {
+        self.current
+    }
+}
+
+pub struct RollingMinState {
+    period: usize,
+    source: String,
+    buffer: VecDeque<f64>,
+    current: f64,
+}
+
+impl RollingMinState {
+    pub fn new(period: usize, source: String) -> Self {
+        Self {
+            period,
+            source,
+            buffer: VecDeque::with_capacity(period),
+            current: f64::NAN,
+        }
+    }
+
+    fn get_source(&self, bar: &Bar) -> f64 {
+        match self.source.as_str() {
+            "open" => bar.open,
+            "high" => bar.high,
+            "low" => bar.low,
+            "volume" => bar.volume,
+            _ => bar.close,
+        }
+    }
+}
+
+impl IndicatorState for RollingMinState {
+    fn update(&mut self, bar: &Bar) -> f64 {
+        let val = self.get_source(bar);
+        self.buffer.push_back(val);
+        if self.buffer.len() > self.period {
+            self.buffer.pop_front();
+        }
+        self.current = self.buffer.iter().copied().fold(f64::INFINITY, f64::min);
+        self.current
+    }
+
+    fn current(&self) -> f64 {
+        self.current
+    }
+}
+
+pub struct RollingMaxState {
+    period: usize,
+    source: String,
+    buffer: VecDeque<f64>,
+    current: f64,
+}
+
+impl RollingMaxState {
+    pub fn new(period: usize, source: String) -> Self {
+        Self {
+            period,
+            source,
+            buffer: VecDeque::with_capacity(period),
+            current: f64::NAN,
+        }
+    }
+
+    fn get_source(&self, bar: &Bar) -> f64 {
+        match self.source.as_str() {
+            "open" => bar.open,
+            "high" => bar.high,
+            "low" => bar.low,
+            "volume" => bar.volume,
+            _ => bar.close,
+        }
+    }
+}
+
+impl IndicatorState for RollingMaxState {
+    fn update(&mut self, bar: &Bar) -> f64 {
+        let val = self.get_source(bar);
+        self.buffer.push_back(val);
+        if self.buffer.len() > self.period {
+            self.buffer.pop_front();
+        }
+        self.current = self.buffer.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        self.current
+    }
+
+    fn current(&self) -> f64 {
+        self.current
+    }
+}
+
+pub struct FvgState {
+    bars: [Option<Bar>; 3],
+    current: f64,
+}
+
+impl FvgState {
+    pub fn new() -> Self {
+        Self {
+            bars: [None, None, None],
+            current: 0.0,
+        }
+    }
+}
+
+impl IndicatorState for FvgState {
+    fn update(&mut self, bar: &Bar) -> f64 {
+        // Shift window: [0] = oldest, [2] = newest
+        self.bars[0] = self.bars[1].take();
+        self.bars[1] = self.bars[2].take();
+        self.bars[2] = Some(bar.clone());
+
+        if let (Some(ref b0), Some(ref b2)) = (&self.bars[0], &self.bars[2]) {
+            if b0.high < b2.low {
+                // Bullish FVG: gap between bar[0].high and bar[2].low
+                self.current = b2.low - b0.high;
+            } else if b0.low > b2.high {
+                // Bearish FVG: gap between bar[0].low and bar[2].high
+                self.current = -(b0.low - b2.high);
+            } else {
+                self.current = 0.0;
+            }
+        } else {
+            self.current = 0.0;
+        }
+        self.current
+    }
+
+    fn current(&self) -> f64 {
+        self.current
+    }
+}
+
+pub struct SwingBreakState {
+    period: usize,
+    highs: VecDeque<f64>,
+    lows: VecDeque<f64>,
+    current: f64,
+}
+
+impl SwingBreakState {
+    pub fn new(period: usize) -> Self {
+        Self {
+            period,
+            highs: VecDeque::with_capacity(period),
+            lows: VecDeque::with_capacity(period),
+            current: 0.0,
+        }
+    }
+}
+
+impl IndicatorState for SwingBreakState {
+    fn update(&mut self, bar: &Bar) -> f64 {
+        // Store the prior swing levels before updating
+        let old_swing_high = if self.highs.len() >= self.period {
+            self.highs.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        } else {
+            f64::NEG_INFINITY
+        };
+        let old_swing_low = if self.lows.len() >= self.period {
+            self.lows.iter().copied().fold(f64::INFINITY, f64::min)
+        } else {
+            f64::INFINITY
+        };
+
+        // Update rolling windows
+        self.highs.push_back(bar.high);
+        self.lows.push_back(bar.low);
+        if self.highs.len() > self.period {
+            self.highs.pop_front();
+        }
+        if self.lows.len() > self.period {
+            self.lows.pop_front();
+        }
+
+        // Detect breaks using prior swing levels
+        if bar.close > old_swing_high && old_swing_high > f64::NEG_INFINITY {
+            self.current = 1.0; // Bullish BOS
+        } else if bar.close < old_swing_low && old_swing_low < f64::INFINITY {
+            self.current = -1.0; // Bearish BOS
+        } else {
+            self.current = 0.0;
+        }
         self.current
     }
 
@@ -297,10 +486,11 @@ impl IndicatorEngine {
     pub fn build_indicator(
         func: &str,
         args: &[f64],
+        source: &str,
     ) -> Result<Box<dyn IndicatorState>, AlphaError> {
         match func {
             "SMA" => {
-                if args.len() < 1 {
+                if args.is_empty() {
                     return Err(AlphaError::IndicatorArgCount {
                         name: "SMA".into(),
                         expected: 1,
@@ -308,7 +498,6 @@ impl IndicatorEngine {
                     });
                 }
                 let period = args[0] as usize;
-                let source = if args.len() > 1 { "close" } else { "close" };
                 Ok(Box::new(SmaState::new(period, source.into())))
             }
             "EMA" => {
@@ -320,7 +509,7 @@ impl IndicatorEngine {
                     });
                 }
                 let period = args[0] as usize;
-                Ok(Box::new(EmaState::new(period, "close".into())))
+                Ok(Box::new(EmaState::new(period, source.into())))
             }
             "RSI" => {
                 if args.is_empty() {
@@ -331,7 +520,7 @@ impl IndicatorEngine {
                     });
                 }
                 let period = args[0] as usize;
-                Ok(Box::new(RsiState::new(period, "close".into())))
+                Ok(Box::new(RsiState::new(period, source.into())))
             }
             "ATR" => {
                 if args.is_empty() {
@@ -353,7 +542,43 @@ impl IndicatorEngine {
                     });
                 }
                 let period = args[0] as usize;
-                Ok(Box::new(StdDevState::new(period, "close".into())))
+                Ok(Box::new(StdDevState::new(period, source.into())))
+            }
+            "RollingMin" => {
+                if args.is_empty() {
+                    return Err(AlphaError::IndicatorArgCount {
+                        name: "RollingMin".into(),
+                        expected: 1,
+                        got: 0,
+                    });
+                }
+                let period = args[0] as usize;
+                Ok(Box::new(RollingMinState::new(period, source.into())))
+            }
+            "RollingMax" => {
+                if args.is_empty() {
+                    return Err(AlphaError::IndicatorArgCount {
+                        name: "RollingMax".into(),
+                        expected: 1,
+                        got: 0,
+                    });
+                }
+                let period = args[0] as usize;
+                Ok(Box::new(RollingMaxState::new(period, source.into())))
+            }
+            "FVG" => {
+                Ok(Box::new(FvgState::new()))
+            }
+            "SwingBreak" => {
+                if args.is_empty() {
+                    return Err(AlphaError::IndicatorArgCount {
+                        name: "SwingBreak".into(),
+                        expected: 1,
+                        got: 0,
+                    });
+                }
+                let period = args[0] as usize;
+                Ok(Box::new(SwingBreakState::new(period)))
             }
             other => Err(AlphaError::UnknownIndicatorFunc(other.into())),
         }

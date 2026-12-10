@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use chrono::{Datelike, Timelike};
+
 use crate::data::Bar;
 
 pub struct EvalContext<'a> {
@@ -22,6 +24,9 @@ impl<'a> EvalContext<'a> {
             "close" => Some(self.bar.close),
             "volume" => Some(self.bar.volume),
             "equity" => Some(self.equity),
+            "hour" => Some(self.bar.timestamp.hour() as f64),
+            "minute" => Some(self.bar.timestamp.minute() as f64),
+            "day_of_week" => Some(self.bar.timestamp.weekday().num_days_from_monday() as f64),
             _ => None,
         }
     }

@@ -54,6 +54,12 @@ pub struct IndicatorDef {
     #[serde(default)]
     pub args: Vec<Expr>,
     pub expr: Option<Expr>,
+    #[serde(default = "default_source")]
+    pub source: String,
+}
+
+fn default_source() -> String {
+    "close".into()
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

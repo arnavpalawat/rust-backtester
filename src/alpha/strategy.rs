@@ -81,7 +81,7 @@ impl AlphaStrategy {
                     }
                 }
             }
-            let ind_state = IndicatorEngine::build_indicator(&def.func, &resolved_args)?;
+            let ind_state = IndicatorEngine::build_indicator(&def.func, &resolved_args, &def.source)?;
             indicator_engine.add(name.clone(), ind_state);
         }
 
@@ -136,6 +136,9 @@ impl StrategyCallback for AlphaStrategy {
             }
         }
 
+        // Skip signal evaluation if any indicator has NaN (warmup period)
+        let any_nan = all_indicator_values.values().any(|v| v.is_nan());
+
         // Snapshot state for eval context (avoids borrow conflicts)
         let state_snapshot = self.state.clone();
 
@@ -151,9 +154,13 @@ impl StrategyCallback for AlphaStrategy {
             equity: ctx.equity,
         };
 
-        // Resolve signals
-        let signal_result = resolve_signals(&self.file.signals, &eval_ctx)
-            .map_err(|e| BacktestError::Strategy(format!("alpha eval error: {e}")))?;
+        // Resolve signals (skip during indicator warmup)
+        let signal_result = if any_nan {
+            None
+        } else {
+            resolve_signals(&self.file.signals, &eval_ctx)
+                .map_err(|e| BacktestError::Strategy(format!("alpha eval error: {e}")))?
+        };
 
         let mut orders = Vec::new();
 
