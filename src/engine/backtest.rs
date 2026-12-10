@@ -50,14 +50,16 @@ impl BacktestEngine {
         let mut event_queue: VecDeque<Event> = VecDeque::new();
         let mut history_close: Vec<f64> = Vec::with_capacity(self.data.len());
 
+        // Snapshot initial equity before the loop
+        self.portfolio.snapshot_equity();
+
         for i in 0..self.data.len() {
             let bar = self.data.get(i).unwrap();
 
             // Update portfolio with current market price
             self.portfolio.update_market_value(&bar);
 
-            // Build context for strategy
-            history_close.push(bar.close);
+            // Build context for strategy (history_close does NOT include current bar — no look-ahead)
             let ctx = BarContext {
                 bar_index: i,
                 bar: bar.clone(),
@@ -69,6 +71,9 @@ impl BacktestEngine {
 
             // Call strategy
             let orders = strategy.on_bar(&ctx)?;
+
+            // Push current bar's close AFTER strategy sees it (strategy uses bar.close directly)
+            history_close.push(bar.close);
 
             // Queue orders
             for order in orders {
@@ -84,7 +89,10 @@ impl BacktestEngine {
                         }
                     }
                     Event::OrderFilled(fill) => {
-                        self.portfolio.apply_fill(&fill);
+                        // Skip fills that would cause insufficient funds/position
+                        if let Err(_) = self.portfolio.apply_fill(&fill) {
+                            continue;
+                        }
                         self.trade_log.record_fill(&fill);
 
                         let info = FillInfo {

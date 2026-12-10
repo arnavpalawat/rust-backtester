@@ -15,6 +15,11 @@ impl SimulatedBroker {
     }
 
     pub fn process_order(&self, order: &Order, bar: &Bar) -> Option<Fill> {
+        // Reject invalid quantities
+        if order.quantity <= 0.0 || order.quantity.is_nan() {
+            return None;
+        }
+
         let (fill_price, filled) = match order.order_type {
             OrderType::Market => {
                 let slippage = match order.side {

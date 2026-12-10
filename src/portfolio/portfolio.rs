@@ -1,4 +1,5 @@
 use crate::data::Bar;
+use crate::errors::BacktestError;
 use crate::execution::order::{Fill, Side};
 
 #[derive(Debug, Clone)]
@@ -52,10 +53,16 @@ impl Portfolio {
         self.equity_curve.push(self.equity());
     }
 
-    pub fn apply_fill(&mut self, fill: &Fill) {
+    pub fn apply_fill(&mut self, fill: &Fill) -> Result<(), BacktestError> {
         match fill.side {
             Side::Buy => {
                 let cost = fill.fill_price * fill.fill_quantity + fill.commission;
+                if self.cash < cost {
+                    return Err(BacktestError::InsufficientFunds {
+                        need: cost,
+                        have: self.cash,
+                    });
+                }
                 self.cash -= cost;
 
                 let total_qty = self.position.quantity + fill.fill_quantity;
@@ -68,11 +75,18 @@ impl Portfolio {
                 self.position.quantity = total_qty;
             }
             Side::Sell => {
+                if self.position.quantity < fill.fill_quantity - 1e-10 {
+                    return Err(BacktestError::InsufficientPosition {
+                        need: fill.fill_quantity,
+                        have: self.position.quantity,
+                    });
+                }
+
                 let proceeds = fill.fill_price * fill.fill_quantity - fill.commission;
                 self.cash += proceeds;
 
-                let pnl = (fill.fill_price - self.position.avg_entry_price) * fill.fill_quantity
-                    - fill.commission;
+                // Commission already deducted from proceeds; don't double-count in PnL
+                let pnl = (fill.fill_price - self.position.avg_entry_price) * fill.fill_quantity;
                 self.position.realized_pnl += pnl;
                 self.position.quantity -= fill.fill_quantity;
 
@@ -82,5 +96,6 @@ impl Portfolio {
                 }
             }
         }
+        Ok(())
     }
 }
