@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::data::Bar;
 use crate::errors::BacktestError;
@@ -12,13 +12,16 @@ use super::indicators::IndicatorEngine;
 use super::schema::{Action, AlphaFile};
 use super::signal::resolve_signals;
 
+const DEFAULT_MAX_LOOKBACK: usize = 500;
+
 pub struct AlphaStrategy {
     file: AlphaFile,
     indicator_engine: IndicatorEngine,
     state: HashMap<String, f64>,
     params: HashMap<String, f64>,
     prev_indicator_values: HashMap<String, f64>,
-    history: Vec<Bar>,
+    history: VecDeque<Bar>,
+    max_lookback: usize,
 }
 
 impl AlphaStrategy {
@@ -91,7 +94,8 @@ impl AlphaStrategy {
             state,
             params,
             prev_indicator_values: HashMap::new(),
-            history: Vec::new(),
+            history: VecDeque::new(),
+            max_lookback: DEFAULT_MAX_LOOKBACK,
         })
     }
 
@@ -277,7 +281,10 @@ impl StrategyCallback for AlphaStrategy {
 
         // Store for next bar's Cross evaluation
         self.prev_indicator_values = all_indicator_values;
-        self.history.push(bar.clone());
+        self.history.push_back(bar.clone());
+        if self.history.len() > self.max_lookback {
+            self.history.pop_front();
+        }
 
         Ok(orders)
     }
@@ -422,8 +429,8 @@ mod tests {
         }
         eprintln!("========================================\n");
 
-        // Engine may produce n or n+1 equity points depending on initial snapshot
-        assert!(result.equity_curve.len() >= n_bars);
+        // equity_curve has n_bars + 1 entries: initial snapshot + one per bar
+        assert_eq!(result.equity_curve.len(), n_bars + 1);
     }
 
     #[test]
@@ -436,7 +443,6 @@ mod tests {
         // Bars 0-59: gentle uptrend (establishes bullish EMA bias)
         // Bar 60: SSL sweep — wick below recent swing low, strong bullish close (displacement)
         // Bars 61+: continuation up (should trigger entry and reach TP)
-        // All timestamps at hour=3 (London kill zone) so session filter passes
         let n = 100;
         let mut timestamps = Vec::with_capacity(n);
         let mut open_v = Vec::with_capacity(n);
@@ -448,7 +454,7 @@ mod tests {
         let base_date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
 
         for i in 0..n {
-            // Use hour=3 (London session) so kill-zone filter passes
+            // Use hour=3 (London kill zone) so session filter passes
             let ts = base_date
                 .checked_add_signed(chrono::Duration::days(i as i64))
                 .unwrap()
@@ -545,8 +551,8 @@ mod tests {
         }
         eprintln!("========================================\n");
 
-        // Engine may produce n or n+1 equity points depending on initial snapshot
-        assert!(result.equity_curve.len() >= n);
+        // equity_curve has n + 1 entries: initial snapshot + one per bar
+        assert_eq!(result.equity_curve.len(), n + 1);
     }
 
     #[test]
@@ -590,4 +596,5 @@ mod tests {
         assert!(!orders2.is_empty(), "should buy when close=110");
         assert_eq!(orders2[0].side, Side::Buy);
     }
+
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use chrono::{Datelike, Timelike};
 
@@ -6,7 +6,7 @@ use crate::data::Bar;
 
 pub struct EvalContext<'a> {
     pub bar: &'a Bar,
-    pub history: &'a [Bar],
+    pub history: &'a VecDeque<Bar>,
     pub bar_index: usize,
     pub params: &'a HashMap<String, f64>,
     pub indicator_values: &'a HashMap<String, f64>,
@@ -31,11 +31,14 @@ impl<'a> EvalContext<'a> {
         }
     }
 
+    /// Return the bar `offset` positions before the current bar.
+    /// With a bounded VecDeque, we index from the back: the most recent
+    /// bar in history is at `history.len() - 1`, which corresponds to
+    /// offset 1 (the previous bar).
     pub fn prev_bar(&self, offset: usize) -> Option<&Bar> {
-        if offset == 0 || self.bar_index < offset {
+        if offset == 0 || self.history.len() < offset {
             return None;
         }
-        let idx = self.bar_index - offset;
-        self.history.get(idx)
+        self.history.get(self.history.len() - offset)
     }
 }

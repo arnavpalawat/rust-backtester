@@ -47,8 +47,9 @@ impl BacktestEngine {
     ) -> Result<BacktestResult, BacktestError> {
         strategy.on_init();
 
+        let max_lookback = strategy.max_lookback();
         let mut event_queue: VecDeque<Event> = VecDeque::new();
-        let mut history_close: Vec<f64> = Vec::with_capacity(self.data.len());
+        let mut history_close: VecDeque<f64> = VecDeque::with_capacity(max_lookback + 1);
 
         // Snapshot initial equity before the loop
         self.portfolio.snapshot_equity();
@@ -60,20 +61,25 @@ impl BacktestEngine {
             self.portfolio.update_market_value(&bar);
 
             // Build context for strategy (history_close does NOT include current bar — no look-ahead)
+            // Use make_contiguous() to get a slice view — O(max_lookback) instead of O(n)
+            let close_slice = history_close.make_contiguous();
             let ctx = BarContext {
                 bar_index: i,
                 bar: bar.clone(),
                 cash: self.portfolio.cash,
                 position_qty: self.portfolio.position.quantity,
                 equity: self.portfolio.equity(),
-                history_close: history_close.clone(),
+                history_close: close_slice.to_vec(),
             };
 
             // Call strategy
             let orders = strategy.on_bar(&ctx)?;
 
             // Push current bar's close AFTER strategy sees it (strategy uses bar.close directly)
-            history_close.push(bar.close);
+            history_close.push_back(bar.close);
+            if history_close.len() > max_lookback {
+                history_close.pop_front();
+            }
 
             // Queue orders
             for order in orders {

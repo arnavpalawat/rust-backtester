@@ -27,6 +27,11 @@ pub trait StrategyCallback {
     fn on_init(&mut self) {}
     fn on_bar(&mut self, ctx: &BarContext) -> Result<Vec<Order>, BacktestError>;
     fn on_order_filled(&mut self, _info: &FillInfo) {}
+    /// Maximum number of historical bars to retain. Override to increase if
+    /// your strategy needs deeper lookback.
+    fn max_lookback(&self) -> usize {
+        500
+    }
 }
 
 pub struct PyStrategy {
