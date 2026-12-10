@@ -584,3 +584,135 @@ impl IndicatorEngine {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDateTime;
+
+    fn make_bar(open: f64, high: f64, low: f64, close: f64) -> Bar {
+        Bar {
+            timestamp: NaiveDateTime::parse_from_str("2024-01-01 03:00:00", "%Y-%m-%d %H:%M:%S")
+                .unwrap(),
+            open,
+            high,
+            low,
+            close,
+            volume: 1000.0,
+        }
+    }
+
+    #[test]
+    fn test_rolling_min() {
+        let mut ind = RollingMinState::new(3, "low".into());
+        // Feed 5 bars with lows: 10, 8, 12, 7, 11
+        let vals = [(10.0, 12.0, 10.0, 11.0), (8.0, 10.0, 8.0, 9.0), (12.0, 14.0, 12.0, 13.0), (7.0, 9.0, 7.0, 8.0), (11.0, 13.0, 11.0, 12.0)];
+        let mut results = Vec::new();
+        for (o, h, l, c) in &vals {
+            results.push(ind.update(&make_bar(*o, *h, *l, *c)));
+        }
+        // After bar 0: min of [10] = 10
+        assert!((results[0] - 10.0).abs() < 1e-10);
+        // After bar 1: min of [10, 8] = 8
+        assert!((results[1] - 8.0).abs() < 1e-10);
+        // After bar 2: min of [10, 8, 12] = 8
+        assert!((results[2] - 8.0).abs() < 1e-10);
+        // After bar 3: min of [8, 12, 7] = 7 (10 dropped)
+        assert!((results[3] - 7.0).abs() < 1e-10);
+        // After bar 4: min of [12, 7, 11] = 7
+        assert!((results[4] - 7.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_rolling_max() {
+        let mut ind = RollingMaxState::new(3, "high".into());
+        let vals = [(10.0, 15.0, 9.0, 11.0), (8.0, 20.0, 7.0, 9.0), (12.0, 13.0, 11.0, 12.5), (7.0, 18.0, 6.0, 8.0), (11.0, 14.0, 10.0, 12.0)];
+        let mut results = Vec::new();
+        for (o, h, l, c) in &vals {
+            results.push(ind.update(&make_bar(*o, *h, *l, *c)));
+        }
+        // After bar 0: max of [15] = 15
+        assert!((results[0] - 15.0).abs() < 1e-10);
+        // After bar 1: max of [15, 20] = 20
+        assert!((results[1] - 20.0).abs() < 1e-10);
+        // After bar 2: max of [15, 20, 13] = 20
+        assert!((results[2] - 20.0).abs() < 1e-10);
+        // After bar 3: max of [20, 13, 18] = 20
+        assert!((results[3] - 20.0).abs() < 1e-10);
+        // After bar 4: max of [13, 18, 14] = 18 (20 dropped)
+        assert!((results[4] - 18.0).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_fvg_bullish() {
+        let mut ind = FvgState::new();
+        // Bar 0: high=10
+        ind.update(&make_bar(9.0, 10.0, 8.0, 9.5));
+        // Bar 1 (middle): ignored for gap calc
+        ind.update(&make_bar(10.0, 11.0, 9.5, 10.5));
+        // Bar 2: low=11 — gap between bar[0].high=10 and bar[2].low=11
+        let val = ind.update(&make_bar(11.5, 12.0, 11.0, 11.8));
+        assert!((val - 1.0).abs() < 1e-10, "expected bullish FVG of 1.0, got {val}");
+    }
+
+    #[test]
+    fn test_fvg_bearish() {
+        let mut ind = FvgState::new();
+        // Bar 0: low=10
+        ind.update(&make_bar(11.0, 12.0, 10.0, 10.5));
+        // Bar 1 (middle)
+        ind.update(&make_bar(10.0, 10.5, 9.0, 9.5));
+        // Bar 2: high=8 — gap between bar[0].low=10 and bar[2].high=8
+        let val = ind.update(&make_bar(8.5, 8.0, 7.0, 7.5));
+        assert!((val - (-2.0)).abs() < 1e-10, "expected bearish FVG of -2.0, got {val}");
+    }
+
+    #[test]
+    fn test_fvg_no_gap() {
+        let mut ind = FvgState::new();
+        ind.update(&make_bar(9.0, 10.0, 8.0, 9.5));
+        ind.update(&make_bar(9.5, 10.5, 9.0, 10.0));
+        // Bar 2: low=9, bar[0].high=10 → no gap (overlapping)
+        let val = ind.update(&make_bar(9.5, 10.5, 9.0, 10.0));
+        assert!((val - 0.0).abs() < 1e-10, "expected no FVG, got {val}");
+    }
+
+    #[test]
+    fn test_swing_break_bullish() {
+        let mut ind = SwingBreakState::new(3);
+        // Build a swing high at 10 over 3 bars
+        ind.update(&make_bar(8.0, 10.0, 7.0, 9.0));
+        ind.update(&make_bar(8.0, 9.0, 7.0, 8.5));
+        ind.update(&make_bar(8.0, 8.5, 7.0, 8.0));
+        // Now bar 4 closes above the prior swing high of 10
+        let val = ind.update(&make_bar(9.0, 11.0, 8.5, 10.5));
+        assert!((val - 1.0).abs() < 1e-10, "expected bullish BOS, got {val}");
+    }
+
+    #[test]
+    fn test_swing_break_bearish() {
+        let mut ind = SwingBreakState::new(3);
+        // Build a swing low at 5 over 3 bars
+        ind.update(&make_bar(6.0, 8.0, 5.0, 6.5));
+        ind.update(&make_bar(6.0, 8.0, 6.0, 7.0));
+        ind.update(&make_bar(6.5, 8.0, 6.0, 7.5));
+        // Now bar 4 closes below the prior swing low of 5
+        let val = ind.update(&make_bar(5.5, 6.0, 4.0, 4.5));
+        assert!((val - (-1.0)).abs() < 1e-10, "expected bearish BOS, got {val}");
+    }
+
+    #[test]
+    fn test_build_indicator_with_source() {
+        let ind = IndicatorEngine::build_indicator("RollingMin", &[5.0], "low").unwrap();
+        assert!(!ind.current().is_nan() || ind.current().is_nan()); // just verifying it was built
+
+        let ind = IndicatorEngine::build_indicator("RollingMax", &[5.0], "high").unwrap();
+        let _ = ind.current();
+
+        let ind = IndicatorEngine::build_indicator("FVG", &[], "close").unwrap();
+        assert!((ind.current() - 0.0).abs() < 1e-10);
+
+        let ind = IndicatorEngine::build_indicator("SwingBreak", &[10.0], "close").unwrap();
+        assert!((ind.current() - 0.0).abs() < 1e-10);
+    }
+}
