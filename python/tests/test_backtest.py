@@ -78,5 +78,65 @@ def test_custom_params():
     )
     result = bt.run(BuyAndHold())
     assert len(result.equity_curve()) > 0
-    # With higher commission/slippage, equity should be lower than initial
-    # on first bar (due to buy cost)
+
+
+# --- Alpha file tests ---
+
+
+def test_run_alpha_golden_cross():
+    bt = Backtester("examples/sample_data.csv", initial_cash=100_000.0)
+    result = bt.run_alpha("examples/golden_cross.alpha")
+
+    assert len(result.equity_curve()) > 0
+    assert result.equity_curve()[0] > 0
+    assert result.max_drawdown_pct >= 0
+    assert repr(result)
+
+
+def test_run_alpha_with_param_overrides():
+    bt = Backtester("examples/sample_data.csv", initial_cash=100_000.0)
+
+    result_default = bt.run_alpha("examples/golden_cross.alpha")
+    result_custom = bt.run_alpha(
+        "examples/golden_cross.alpha",
+        param_overrides={"fast_period": 5.0, "slow_period": 50.0},
+    )
+
+    assert len(result_default.equity_curve()) > 0
+    assert len(result_custom.equity_curve()) > 0
+
+
+def test_run_alpha_bad_path():
+    bt = Backtester("examples/sample_data.csv", initial_cash=100_000.0)
+    try:
+        bt.run_alpha("nonexistent/file.alpha")
+        assert False, "Should have raised"
+    except ValueError:
+        pass
+
+
+def test_run_alpha_json():
+    bt = Backtester("examples/sample_data.csv", initial_cash=100_000.0)
+    alpha_json = """{
+        "alpha_version": "1.0",
+        "metadata": {"name": "Test", "author": "", "description": "", "universe": []},
+        "params": {},
+        "state_vars": {},
+        "indicators": {},
+        "signals": {
+            "buy_signal": {
+                "priority": 1,
+                "condition": {
+                    "type": "Compare", "op": "Gt",
+                    "left": {"type": "DataField", "field": "close"},
+                    "right": {"type": "Literal", "value": 160.0}
+                },
+                "action": "Long",
+                "state_updates": {}
+            }
+        },
+        "state_transitions": {},
+        "position_sizing": null
+    }"""
+    result = bt.run_alpha_json(alpha_json)
+    assert len(result.equity_curve()) > 0

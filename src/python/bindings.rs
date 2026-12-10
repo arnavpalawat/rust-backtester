@@ -3,8 +3,11 @@ use std::path::Path;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
+use std::collections::HashMap;
+
+use crate::alpha::strategy::AlphaStrategy;
 use crate::data::loader::load_csv;
-use crate::engine::backtest::BacktestEngine;
+use crate::engine::backtest::{BacktestEngine, BacktestResult};
 use crate::stats::trade_log::TradeRecord;
 use crate::strategy::interface::PyStrategy;
 
@@ -54,17 +57,66 @@ impl Backtester {
         let mut py_strategy = PyStrategy::new(strategy);
         let result = engine.run(&mut py_strategy)?;
 
-        Ok(PyBacktestResult {
-            total_return_pct: result.metrics.total_return_pct,
-            annual_return_pct: result.metrics.annual_return_pct,
-            sharpe_ratio: result.metrics.sharpe_ratio,
-            max_drawdown_pct: result.metrics.max_drawdown_pct,
-            win_rate: result.metrics.win_rate,
-            num_trades: result.metrics.num_trades,
-            profit_factor: result.metrics.profit_factor,
-            equity_curve_data: result.equity_curve,
-            trade_records: result.trade_log.trades,
-        })
+        Ok(PyBacktestResult::from_result(result))
+    }
+
+    /// Run a backtest using an alpha file (JSON strategy definition).
+    /// The entire strategy runs in Rust with zero Python overhead.
+    #[pyo3(signature = (alpha_path, param_overrides=None))]
+    fn run_alpha(
+        &self,
+        alpha_path: &str,
+        param_overrides: Option<HashMap<String, f64>>,
+    ) -> PyResult<PyBacktestResult> {
+        let data = load_csv(Path::new(&self.csv_path), &self.timestamp_format)?;
+
+        let mut engine = BacktestEngine::new(
+            data,
+            self.initial_cash,
+            self.commission,
+            self.slippage,
+            self.bars_per_year,
+        );
+
+        let mut strategy = AlphaStrategy::from_file(alpha_path)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("{e}")))?;
+
+        if let Some(overrides) = param_overrides {
+            strategy = strategy.with_params(overrides);
+        }
+
+        let result = engine.run(&mut strategy)?;
+
+        Ok(PyBacktestResult::from_result(result))
+    }
+
+    /// Run a backtest using an alpha JSON string.
+    #[pyo3(signature = (alpha_json, param_overrides=None))]
+    fn run_alpha_json(
+        &self,
+        alpha_json: &str,
+        param_overrides: Option<HashMap<String, f64>>,
+    ) -> PyResult<PyBacktestResult> {
+        let data = load_csv(Path::new(&self.csv_path), &self.timestamp_format)?;
+
+        let mut engine = BacktestEngine::new(
+            data,
+            self.initial_cash,
+            self.commission,
+            self.slippage,
+            self.bars_per_year,
+        );
+
+        let mut strategy = AlphaStrategy::from_json(alpha_json)
+            .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("{e}")))?;
+
+        if let Some(overrides) = param_overrides {
+            strategy = strategy.with_params(overrides);
+        }
+
+        let result = engine.run(&mut strategy)?;
+
+        Ok(PyBacktestResult::from_result(result))
     }
 }
 
@@ -86,6 +138,22 @@ pub struct PyBacktestResult {
     pub profit_factor: f64,
     equity_curve_data: Vec<f64>,
     trade_records: Vec<TradeRecord>,
+}
+
+impl PyBacktestResult {
+    fn from_result(result: BacktestResult) -> Self {
+        Self {
+            total_return_pct: result.metrics.total_return_pct,
+            annual_return_pct: result.metrics.annual_return_pct,
+            sharpe_ratio: result.metrics.sharpe_ratio,
+            max_drawdown_pct: result.metrics.max_drawdown_pct,
+            win_rate: result.metrics.win_rate,
+            num_trades: result.metrics.num_trades,
+            profit_factor: result.metrics.profit_factor,
+            equity_curve_data: result.equity_curve,
+            trade_records: result.trade_log.trades,
+        }
+    }
 }
 
 #[pymethods]
