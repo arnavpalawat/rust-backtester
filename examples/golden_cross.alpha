@@ -163,11 +163,5 @@
       }
     }
   },
-  "position_sizing": {
-    "method": "ExprBased",
-    "size_expr": {
-      "type": "IndicatorRef",
-      "name": "atr_14"
-    }
-  }
+  "position_sizing": null
 }
