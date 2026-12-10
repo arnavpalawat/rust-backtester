@@ -33,6 +33,17 @@ impl Value {
     }
 }
 
+/// Relative-tolerance floating-point comparison.
+/// Handles values of different magnitudes correctly, unlike a bare `f64::EPSILON` check.
+fn nearly_equal(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    let diff = (a - b).abs();
+    let largest = a.abs().max(b.abs());
+    diff <= largest * f64::EPSILON * 8.0
+}
+
 pub fn eval(expr: &Expr, ctx: &EvalContext) -> Result<Value, AlphaError> {
     match expr {
         Expr::Literal { value } => Ok(Value::Num(*value)),
@@ -102,8 +113,8 @@ pub fn eval(expr: &Expr, ctx: &EvalContext) -> Result<Value, AlphaError> {
                 CmpOpKind::Gte => l >= r,
                 CmpOpKind::Lt => l < r,
                 CmpOpKind::Lte => l <= r,
-                CmpOpKind::Eq => (l - r).abs() < f64::EPSILON,
-                CmpOpKind::Neq => (l - r).abs() >= f64::EPSILON,
+                CmpOpKind::Eq => nearly_equal(l, r),
+                CmpOpKind::Neq => !nearly_equal(l, r),
             };
             Ok(Value::Bool(result))
         }
@@ -267,9 +278,11 @@ mod tests {
     ) -> EvalContext<'a> {
         static EMPTY: std::sync::LazyLock<HashMap<String, f64>> =
             std::sync::LazyLock::new(HashMap::new);
+        static EMPTY_HISTORY: std::sync::LazyLock<std::collections::VecDeque<Bar>> =
+            std::sync::LazyLock::new(std::collections::VecDeque::new);
         EvalContext {
             bar,
-            history: &[],
+            history: &EMPTY_HISTORY,
             bar_index: 0,
             params,
             indicator_values: indicators,
