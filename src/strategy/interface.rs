@@ -42,7 +42,9 @@ impl PyStrategy {
 impl StrategyCallback for PyStrategy {
     fn on_init(&mut self) {
         Python::with_gil(|py| {
-            let _ = self.py_obj.call_method0(py, "on_init");
+            if let Err(e) = self.py_obj.call_method0(py, "on_init") {
+                eprintln!("Warning: on_init failed: {e}");
+            }
         });
     }
 
@@ -146,7 +148,9 @@ impl StrategyCallback for PyStrategy {
             fill_dict.set_item("price", info.price).unwrap();
             fill_dict.set_item("commission", info.commission).unwrap();
 
-            let _ = self.py_obj.call_method1(py, "on_order_filled", (fill_dict,));
+            if let Err(e) = self.py_obj.call_method1(py, "on_order_filled", (fill_dict,)) {
+                eprintln!("Warning: on_order_filled failed: {e}");
+            }
         });
     }
 }
